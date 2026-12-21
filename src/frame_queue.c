@@ -1,18 +1,18 @@
 #include "frame_queue.h"
 
 FrameSlot frameQueue[MAX_QUEUE];
-CRITICAL_SECTION queueLock;
-CONDITION_VARIABLE queueNotEmpty;
-CONDITION_VARIABLE queueNotFull;
+vz_mutex queueLock;
+vz_cond queueNotEmpty;
+vz_cond queueNotFull;
 int head = 0;
 int tail = 0;
 int count = 0;
 bool queueRunning = false;
 
 void initFrameQueue() {
-    InitializeCriticalSection(&queueLock);
-    InitializeConditionVariable(&queueNotEmpty);
-    InitializeConditionVariable(&queueNotFull);
+    vz_mutex_init(&queueLock);
+    vz_cond_init(&queueNotEmpty);
+    vz_cond_init(&queueNotFull);
 
     head = 0;
     tail = 0;
@@ -25,11 +25,11 @@ void initFrameQueue() {
 }
 
 void stopFrameQueue() {
-    EnterCriticalSection(&queueLock);
+    vz_mutex_lock(&queueLock);
     queueRunning = false;
-    WakeConditionVariable(&queueNotEmpty);
-    WakeConditionVariable(&queueNotFull);
-    LeaveCriticalSection(&queueLock);
+    vz_cond_signal(&queueNotEmpty);
+    vz_cond_signal(&queueNotFull);
+    vz_mutex_unlock(&queueLock);
 }
 
 void destroyFrameQueue() {
@@ -40,22 +40,22 @@ void destroyFrameQueue() {
             frameQueue[i].valid = false;
         }
     }
-    DeleteCriticalSection(&queueLock);
+    vz_mutex_destroy(&queueLock);
 }
 
 void enqueueFrame(const Image *frameIn) {
-    EnterCriticalSection(&queueLock);
+    vz_mutex_lock(&queueLock);
 
     // Wait WHILE the queue is full, as long as the queue is running
     while (count == MAX_QUEUE && queueRunning) {
         // This will "unlock" the lock and put this thread to sleep.
         // It will re-acquire the lock when it wakes up.
-        SleepConditionVariableCS(&queueNotFull, &queueLock, INFINITE);
+        vz_cond_wait(&queueNotFull, &queueLock);
     }
 
     // After waking up, check if we're stopping
     if (!queueRunning) {
-        LeaveCriticalSection(&queueLock);
+        vz_mutex_unlock(&queueLock);
         return; // shutting down, ignore
     }
 
@@ -70,19 +70,19 @@ void enqueueFrame(const Image *frameIn) {
     count++;
 
     // Signal the *consumer* thread (in dequeueFrame) that a frame is ready
-    WakeConditionVariable(&queueNotEmpty);
-    LeaveCriticalSection(&queueLock);
+    vz_cond_signal(&queueNotEmpty);
+    vz_mutex_unlock(&queueLock);
 }
 
 bool dequeueFrame(Image* outFrame) {
-    EnterCriticalSection(&queueLock);
+    vz_mutex_lock(&queueLock);
 
     while (count == 0 && queueRunning) {
-        SleepConditionVariableCS(&queueNotEmpty, &queueLock, INFINITE);
+        vz_cond_wait(&queueNotEmpty, &queueLock);
     }
 
     if (count == 0 && !queueRunning) {
-        LeaveCriticalSection(&queueLock);
+        vz_mutex_unlock(&queueLock);
         return false; // no more work, time to exit thread
     }
 
@@ -92,8 +92,8 @@ bool dequeueFrame(Image* outFrame) {
     head = (head + 1) % MAX_QUEUE;
     count--;
 
-    WakeConditionVariable(&queueNotFull);
-    LeaveCriticalSection(&queueLock);
+    vz_cond_signal(&queueNotFull);
+    vz_mutex_unlock(&queueLock);
 
     return true;
 }

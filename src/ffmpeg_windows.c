@@ -1,4 +1,5 @@
 // from this guy goated guy: https://github.com/tsoding/rendering-video-in-c-with-ffmpeg/blob/master/ffmpeg_windows.c
+#ifdef _WIN32
 #include <assert.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -192,3 +193,4 @@ void ffmpeg_end_rendering(FFMPEG *ffmpeg)
 
     CloseHandle(ffmpeg->hProcess);
 }
+#endif // _WIN32

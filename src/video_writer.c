@@ -1,5 +1,6 @@
 #include "video_writer.h"
 
+#ifdef _WIN32
 static DWORD WINAPI EncoderThread(LPVOID param) {
     VideoWriter *vw = (VideoWriter *)param;
 
@@ -16,6 +17,24 @@ static DWORD WINAPI EncoderThread(LPVOID param) {
 
     return 0;
 }
+#else
+static void *EncoderThread(void *param) {
+    VideoWriter *vw = (VideoWriter *)param;
+
+    Image frame;
+    while (dequeueFrame(&frame)) {
+        ffmpeg_send_frame_flipped(
+            vw->ffmpeg,
+            frame.data,
+            (size_t)frame.width,
+            (size_t)frame.height
+        );
+        UnloadImage(frame);
+    }
+
+    return NULL;
+}
+#endif
 
 void videoWriterInit(VideoWriter *vw, int width, int height, int fps, const char *output_path) {
     vw->width  = width;
@@ -25,6 +44,7 @@ void videoWriterInit(VideoWriter *vw, int width, int height, int fps, const char
 
     initFrameQueue();
     vw->ffmpeg = ffmpeg_start_rendering(width, height, fps, output_path);
+#ifdef _WIN32
     vw->threadHandle = CreateThread(
         NULL,           // default security
         0,              // default stack size
@@ -33,6 +53,9 @@ void videoWriterInit(VideoWriter *vw, int width, int height, int fps, const char
         0,              // run immediately
         NULL            // don't need thread ID
     );
+#else
+    pthread_create(&vw->threadHandle, NULL, EncoderThread, vw);
+#endif
 }
 
 void videoWriterPushFrame(VideoWriter *vw, Image *img) {
@@ -46,8 +69,12 @@ void videoWriterStop(VideoWriter *vw) {
     }
     vw->running = 0;
     stopFrameQueue();
+#ifdef _WIN32
     WaitForSingleObject(vw->threadHandle, INFINITE);
     CloseHandle(vw->threadHandle);
+#else
+    pthread_join(vw->threadHandle, NULL);
+#endif
     ffmpeg_end_rendering(vw->ffmpeg);
     destroyFrameQueue();
 }

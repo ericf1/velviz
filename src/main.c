@@ -17,15 +17,15 @@
 #define Y_OFFSET 20
 #define X_OFFSET 20
 
-#define MAX_PLACEMENT 10
+#define MAX_PLACEMENT 12
 #define MAX_TRACKS 1024
 #define MAX_ALBUM_VERSIONS 256
 
 // #define PLOT_TITLE "How The Top Companies By Market Cap Got There Since 2010 (in USD)"
 // #define PLOT_TITLE "US Spotify in 2024"
-#define PLOT_TITLE "Eric in 2024"
-#define DRAWING 1
-#define MUSIC 1 // theres a bug with music jk
+#define PLOT_TITLE "Eric in 2026"
+#define DRAWING 0
+#define MUSIC 0 // export is silent: the wav is muxed in part "b", no audio device needed
 #define MASTER_TIME_DELTA "0.6h" // "0.6h" or "2h" or "4h"
 #define AWARDS_ON 1
 #define MAX_AWARDS 3
@@ -36,8 +36,11 @@
 #define MONEY_MODE 0
 #define FPS 60
 
-#define DATA_PATH "C:\\Users\\human\\git\\velviz\\data\\"
-#define OUTPUT_PATH "C:\\Users\\human\\git\\velviz\\output\\"
+// data/ and output/ are relative to the repo root (run the binary from there).
+// velviz.py part "a" writes the prep bundle into <velviz root>/data and part "b"
+// muxes <velviz root>/output/output.mp4, so these two directories are the ones.
+#define DATA_PATH "data/"
+#define OUTPUT_PATH "output/"
 
 typedef struct AlbumVersion {
     char albumName[128];
@@ -98,11 +101,15 @@ int main(void) {
 
     InitWindow(WIDTH, HEIGHT, "Velocity Visualization Renderer");
     Music bgMusic;
+    bool musicOn = false;
     if (MUSIC) {
         InitAudioDevice();
-        bgMusic = LoadMusicStream(DATA_PATH "temp_velviz_audio.wav");
-        PlayMusicStream(bgMusic);
-        SetMusicVolume(bgMusic, 0.5f);
+        if (IsAudioDeviceReady()) {
+            bgMusic = LoadMusicStream(DATA_PATH "temp_velviz_audio.wav");
+            PlayMusicStream(bgMusic);
+            SetMusicVolume(bgMusic, 0.5f);
+            musicOn = true;
+        }
     }
     RenderTexture2D screen = LoadRenderTexture(WIDTH, HEIGHT);
 
@@ -162,7 +169,7 @@ int main(void) {
 
         // printf("Loaded track %d: %s by %s\n", counter, tracks[counter].name, tracks[counter].artist);
 
-        snprintf(path_buffer, sizeof(path_buffer), DATA_PATH "export_images\\%d.jpg", counter);
+        snprintf(path_buffer, sizeof(path_buffer), DATA_PATH "export_images/%d.jpg", counter);
 
         tracks[counter].image = LoadTexture(path_buffer);
 
@@ -194,7 +201,7 @@ int main(void) {
             snprintf(albumVersions[version_counter].albumName, sizeof(albumVersions[version_counter].albumName), "%s", albumName);
             
             char fullImagePath[256];
-            snprintf(fullImagePath, sizeof(fullImagePath), DATA_PATH "export_version_images\\%d.jpg", version_counter);
+            snprintf(fullImagePath, sizeof(fullImagePath), DATA_PATH "export_version_images/%d.jpg", version_counter);
             albumVersions[version_counter].image = LoadTexture(fullImagePath);
 
             albumVersions[version_counter].baseColor = baseColor;
@@ -259,7 +266,7 @@ int main(void) {
 
         char awardImagePath[256];
         int imageIndex = (int)strtol(fields[4], NULL, 10);
-        snprintf(awardImagePath, sizeof(awardImagePath), DATA_PATH "export_images\\%d.jpg", imageIndex);
+        snprintf(awardImagePath, sizeof(awardImagePath), DATA_PATH "export_images/%d.jpg", imageIndex);
         awards[award_counter].image = LoadTexture(awardImagePath);
 
         award_counter++;
@@ -483,7 +490,7 @@ int main(void) {
         }
 
 
-        if (MUSIC) UpdateMusicStream(bgMusic);
+        if (musicOn) UpdateMusicStream(bgMusic);
         if (DRAWING) BeginDrawing();
         BeginTextureMode(screen);
             // write the title bro in the top left corner
@@ -815,7 +822,7 @@ int main(void) {
     }
     RL_FREE(tracks);
 
-    if (MUSIC) {
+    if (musicOn) {
         CloseAudioDevice();
         UnloadMusicStream(bgMusic);
     }

@@ -226,6 +226,9 @@ if (downloadRaylib) then
     
         platform_defines()
 
+        -- album art ships as .jpg; raylib compiles its JPEG loader out unless asked
+        defines { "SUPPORT_FILEFORMAT_JPG" }
+
         location "build_files/"
 
         language "C"

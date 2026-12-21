@@ -7,7 +7,11 @@
 // Represents one active recording session.
 typedef struct VideoWriter {
     FFMPEG *ffmpeg;        // handle to the ffmpeg process and its pipe
+#ifdef _WIN32
     HANDLE threadHandle;   // background encoder thread
+#else
+    pthread_t threadHandle;
+#endif
     int width;
     int height;
     int fps;
