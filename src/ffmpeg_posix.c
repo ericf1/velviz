@@ -19,6 +19,25 @@ FFMPEG *ffmpeg_start_rendering(size_t width, size_t height, size_t fps, const ch
     char cmd_buffer[1024*2];
     // The Windows build keeps the h264_amf line for the AMD card; AMF does not
     // exist here, so the POSIX build encodes with libx264 at comparable settings.
+    //
+    // Quality notes (charts: flat fills, 1px grid lines, 14-18px text, album art,
+    // constant small motion at 60fps). The old line (-preset veryfast -crf 18
+    // -maxrate 15M) averaged ~3.7 Mbps and was visibly soft in motion, because
+    // CRF 18 at veryfast throws away exactly the high-frequency detail that text
+    // and thin lines live in.
+    //
+    // Mirrors the AMF spec (vbr_peak, b:v 12M, maxrate 15M, bf 3, refs 2) with
+    // libx264's equivalent rate control:
+    //  -b:v 12M -maxrate 15M -bufsize 24M  target/peak/buffer, same numbers as
+    //      the Windows line, so both platforms land in the same quality tier.
+    //      Average-bitrate targeting (rather than CRF) matters here: this content
+    //      is so compressible that CRF happily stops at a low QP and yields a
+    //      soft-looking ~4-5 Mbps file. ABR keeps spending bits until the picture
+    //      is essentially transparent instead of stopping early.
+    //  -preset slow  ~10-20% better RD decisions than veryfast at the same rate,
+    //      mostly on the text/line edges; still only ~5 min for 15,786 frames.
+    //  -bf 3 -refs 2  unchanged, matching the Windows line (B-frames are cheap
+    //      wins for this kind of content).
     snprintf(
         cmd_buffer,
         sizeof(cmd_buffer),
@@ -28,7 +47,7 @@ FFMPEG *ffmpeg_start_rendering(size_t width, size_t height, size_t fps, const ch
         "-f rawvideo -pix_fmt rgba "
         "-s %zux%zu -r %zu "
         "-i - "
-        "-c:v libx264 -preset veryfast -crf 18 -maxrate 15M -bufsize 24M "
+        "-c:v libx264 -preset slow -b:v 12M -maxrate 15M -bufsize 24M "
         "-bf 3 -refs 2 "
         "-pix_fmt yuv420p -an %soutput.mp4",
         width, height, fps, path
