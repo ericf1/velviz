@@ -49,7 +49,7 @@ FFMPEG *ffmpeg_start_rendering(size_t width, size_t height, size_t fps, const ch
         "-i - "
         "-c:v libx264 -preset slow -b:v 12M -maxrate 15M -bufsize 24M "
         "-bf 3 -refs 2 "
-        "-pix_fmt yuv420p -an %soutput.mp4",
+        "-pix_fmt yuv420p -an \"%soutput.mp4\"",
         width, height, fps, path
     );
 
