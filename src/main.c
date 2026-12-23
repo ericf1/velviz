@@ -17,6 +17,7 @@
 #define MASTER_TIME_DELTA "0.6h" // "0.6h" or "2h" or "4h"
 #define AWARDS_ON 1
 #define MAX_AWARDS 3
+#define MAX_SONGS 4096
 
 // Set by --data and --output. The defaults are relative to the repo root,
 // where velviz.py part "a" writes the bundle and part "b" reads output.mp4.
@@ -105,19 +106,21 @@ static bool readChartFrame(CSVReader *reader, char fields[][CSV_MAX_FIELD_LEN],
     return true;
 }
 
-// velviz [--title TEXT] [--data DIR] [--output DIR] [FRAME...]
+// velviz [--title TEXT] [--data DIR] [--output DIR] [--frames COUNT] [FRAME...]
+// --frames stops early, for timing.
 // Frame numbers export stills without starting an encoder. Simulation always
 // starts at zero so motion matches a full render.
 int main(int argc, char **argv) {
     const char *title = DEFAULT_TITLE;
-    int firstStill = 1;
+    int firstStill = 1, frameLimit = 0;
     while (firstStill < argc && !strncmp(argv[firstStill], "--", 2)) {
         const char *option = argv[firstStill], *value = argv[firstStill + 1];
         if (value && !strcmp(option, "--title")) title = value;
         else if (value && !strcmp(option, "--data")) dataDir = value;
         else if (value && !strcmp(option, "--output")) outputDir = value;
+        else if (value && !strcmp(option, "--frames")) frameLimit = atoi(value);
         else {
-            fprintf(stderr, "Usage: velviz [--title TEXT] [--data DIR] [--output DIR] [FRAME...]\n");
+            fprintf(stderr, "Usage: velviz [--title TEXT] [--data DIR] [--output DIR] [--frames COUNT] [FRAME...]\n");
             return EXIT_FAILURE;
         }
         firstStill += 2;
@@ -169,7 +172,7 @@ int main(int argc, char **argv) {
     char *ptr = all_text;
     int remaining = ALL_TEXT_SIZE;
     int chars_written = 0;
-    chars_written = snprintf(ptr, remaining, "↑…·%s\n", title);
+    chars_written = snprintf(ptr, remaining, "↑…·♪%s\n", title);
     if (chars_written > 0 && chars_written < remaining) {
         ptr += chars_written;
         remaining -= chars_written;
@@ -256,8 +259,27 @@ int main(int argc, char **argv) {
         csv_close(&reader);
     }
 
+    // Only an artist chart has this file: the song playing from each frame on.
+    static Song songs[MAX_SONGS];
+    if (FileExists(dataFile("playing.csv"))) {
+        if (!openData(&reader, "playing.csv")) return EXIT_FAILURE;
+        while (csv_read_row(&reader, fields, &field_count)) {
+            if (field_count < 2 || chart.songCount >= MAX_SONGS) return EXIT_FAILURE;
+            Song *song = &songs[chart.songCount++];
+            song->frame = atoi(fields[0]);
+            snprintf(song->name, sizeof song->name, "%s", fields[1]);
+            int n = snprintf(ptr, remaining, "%s\n", song->name);
+            if (n > 0 && n < remaining) {
+                ptr += n;
+                remaining -= n;
+            }
+        }
+        csv_close(&reader);
+        chart.songs = songs;
+    }
+
     // init awards
-    Award awards[MAX_AWARDS];
+    Award awards[MAX_AWARDS] = {0};
     // get the data from awards_export.csv
     if (!openData(&reader, "awards_export.csv")) return EXIT_FAILURE;
     int award_counter = 0;
@@ -271,7 +293,10 @@ int main(int argc, char **argv) {
         snprintf(awards[award_counter].text, sizeof(awards[award_counter].text), "%s", fields[1]);
         snprintf(awards[award_counter].stat, sizeof(awards[award_counter].stat), "%s", fields[2]);
 
-        int n = snprintf(ptr, remaining, "%s %s %s", fields[0], fields[1], fields[2]);
+        if (chart.songs && field_count > 5)
+            snprintf(awards[award_counter].song, sizeof awards[award_counter].song, "%s", fields[5]);
+
+        int n = snprintf(ptr, remaining, "%s %s %s %s", fields[0], fields[1], fields[2], awards[award_counter].song);
         if (n > 0 && n < remaining) {
             ptr += n;
             remaining -= n;
@@ -324,7 +349,7 @@ int main(int argc, char **argv) {
     if (!stills) videoWriterInit(&vw, WIDTH, HEIGHT, FPS, TextFormat("%s/", outputDir));
     int result = EXIT_SUCCESS;
     int awardStart = -1;
-    while (!WindowShouldClose()) {
+    while (!WindowShouldClose() && (!frameLimit || frames < frameLimit)) {
         bool chartFrame = haveRow;
         if (chartFrame) {
             if (!readChartFrame(&reader, fields, &field_count, &haveRow,
@@ -333,6 +358,7 @@ int main(int argc, char **argv) {
                 result = EXIT_FAILURE;
                 break;
             }
+            updateSong(&chart, frames);
             updateMoment(&chart, fonts, frames);
         } else {
             if (awardStart < 0) awardStart = frames;

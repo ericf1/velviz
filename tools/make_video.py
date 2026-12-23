@@ -19,9 +19,11 @@ from pathlib import Path
 
 import colors
 import moments
+from bench import windows_path
 
 ROOT = Path(__file__).resolve().parent.parent
 VELVIZ = ROOT / "bin/Release/velviz"
+VELVIZ_WINDOWS = ROOT / "bin/Windows/velviz.exe"  # draws and encodes on the graphics card
 REQUIRED = ["entire_df.csv", "unique_songs_df.csv", "awards_export.csv", "moments.csv"]
 
 
@@ -59,6 +61,7 @@ def main():
     parser.add_argument("--title", required=True)
     parser.add_argument("--version", choices=moments.NOUNS, default="songs")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--linux", action="store_true", help="use the slower Linux build")
     args = parser.parse_args()
     data = args.data.resolve()
     audio_dir = (args.audio_dir or args.data).resolve()
@@ -69,16 +72,24 @@ def main():
         stop("--output must end in .mp4")
     if output.exists():
         stop(f"{output} already exists; choose another name")
-    if not VELVIZ.exists():
-        stop("velviz is not built; run: sh tools/build.sh")
+    # The Windows build cannot read accented letters in its arguments.
+    windows = (not args.linux and VELVIZ_WINDOWS.exists()
+               and f"{args.title}{data}{output}".isascii())
+    velviz = VELVIZ_WINDOWS if windows else VELVIZ
+    build = "tools/build_windows.sh" if windows else "tools/build.sh"
+    if not velviz.exists():
+        stop(f"velviz is not built; run: sh {build}")
+    if windows and any(source.stat().st_mtime > velviz.stat().st_mtime
+                       for source in (ROOT / "src").glob("*.[ch]")):
+        stop(f"the source is newer than {velviz}; run: sh {build}")
     missing = [data / name for name in REQUIRED if not (data / name).exists()]
     missing += [audio_dir / name for name in ("temp_velviz_audio.wav", "timing_info.csv")
                 if not (audio_dir / name).exists()]
     if missing:
         stop("missing " + ", ".join(map(str, missing)))
-    problems = moments.check_folder(data, args.version)
+    problems = moments.check_folder(data, args.version, audio_dir)
     if problems:
-        stop("fix moments.csv, then run this again\n" + "\n".join(problems))
+        stop("fix the captions or music, then run this again\n" + "\n".join(problems))
 
     problems = colors.check_folder(data)
     if problems:
@@ -94,9 +105,10 @@ def main():
     work = output.with_name(f".{output.stem}.partial")
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
-    print("Rendering. This takes several minutes.", flush=True)
+    print(f"Rendering with {velviz.relative_to(ROOT)}. This takes several minutes.", flush=True)
+    folders = [windows_path(data), windows_path(work)] if windows else [data, work]
     with (work / "render.log").open("w") as log:
-        code = subprocess.run([VELVIZ, "--title", args.title, "--data", data, "--output", work],
+        code = subprocess.run([velviz, "--title", args.title, "--data", folders[0], "--output", folders[1]],
                               cwd=ROOT, stderr=log).returncode
     log = (work / "render.log").read_text(errors="replace")
     if code:

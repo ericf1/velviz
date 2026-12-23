@@ -19,6 +19,11 @@ def records(name, folder=DATA):
         yield from csv.DictReader(file)
 
 
+def letters(name):
+    """Cue names have the characters that files cannot have replaced."""
+    return "".join(c for c in name if c.isalnum())
+
+
 def check_audio(audio, cues):
     """Check the interior of each scheduled cue, excluding splice boundaries."""
     assert audio.getsampwidth() == 2, "Expected 16-bit PCM"
@@ -43,10 +48,16 @@ def check_bundle(data=DATA, audio_dir=None, require_audio=False):
     frames = 0
     previous = None
     changes = []
+    # In Artists the music also changes while the same artist leads.
+    songs = {}
+    if (data / "playing.csv").exists():
+        songs = {int(row["frame"]): row["name"] for row in records("playing.csv", data)}
     for _, group in itertools.groupby(records("entire_df.csv", data), key=lambda row: row["time"]):
         rows = list(group)
         leader = next(row for row in rows if int(row["placement"]) == 1)
         if leader["song_id"] != previous:
+            assert not songs or frames in songs, f"playing.csv has no song for the new #1 at frame {frames}"
+        if leader["song_id"] != previous or frames in songs:
             changes.append(frames)
             previous = leader["song_id"]
         frames += 1
@@ -63,6 +74,9 @@ def check_bundle(data=DATA, audio_dir=None, require_audio=False):
             assert (end - start) / FPS < 0.150, (start, cue)
             absorbed += 1
         else:
+            if songs:
+                name = cue["song_id"].rsplit("+", 1)[0]
+                assert letters(name) == letters(songs[start]), (songs[start], cue)
             assert round(float(cue["start_time"]) * FPS) == start, (start, cue)
             if not float(cue["actual_segment_duration"]):
                 silent += 1

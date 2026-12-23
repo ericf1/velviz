@@ -23,7 +23,9 @@ For album or artist charts, add `--version albums` or `--version artists` to the
 finished videos, with a lead agent and Haiku workers.
 `moments.csv` has the columns `frame`, `length` and `sentence`, one row per slot.
 A slot starts on the frame of an event, such as a new #1, and ends before the
-event stops being true on screen. Facts use only the data up to the slot. Later
+event stops being true on screen. Each new #1 gets a slot about that song when its
+music starts, unless it leads for under 1.5 seconds. The slots after it are about
+other songs. Facts use only the data up to the slot. Later
 frames only decide the timing and which facts hold long enough to show. A caption
 waits up to half a second for long bars to clear, then is skipped and reported.
 Without `moments.csv`, velviz draws no captions. Put `**` around the one name
@@ -58,6 +60,13 @@ video encoder. The simulation still runs from frame zero.
 Compare the last two chart frames with
 `cmp`. The zero-count export
 row should hold the previous picture.
+
+## Faster renders with the graphics card
+
+On WSL, `sh tools/build_windows.sh` builds `bin/Windows/velviz.exe` with the gcc
+in `C:\msys64`. `make_video.py` uses it when it exists; `--linux` forces the
+Linux build. Rebuild both after changing the source. Time either one with
+`python3 tools/bench.py LABEL`, adding `--windows` for the Windows build.
 
 ## Render with music
 

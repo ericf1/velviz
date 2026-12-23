@@ -5,7 +5,9 @@
     python3 tools/moments.py check DATA [--version albums]   checks DATA/moments.csv
 
 Each caption slot starts on the frame where something happens, and lasts only
-while that stays true on screen. `find` picks the slots and lists facts for them.
+while that stays true on screen. When #1 changes, the music changes to that song,
+and so does the caption. While the song stays #1, the slots go to other songs.
+`find` picks the slots and lists facts for them.
 Facts are computed only from the data up to the slot, so a caption cannot give
 away the future. Later frames only decide which facts hold long enough to show.
 
@@ -23,11 +25,15 @@ from pathlib import Path
 
 ROWS = 12
 FIRST_SLOT = 120
-SHORTEST, LONGEST = 160, 290   # frames a caption stays up
+SHORTEST, LONGEST = 110, 290   # frames a caption stays up
+LEAD_SHORTEST = 80             # the same, for the song that just became #1
+ABSORBED = 9                   # a shorter time at #1 has no music of its own (150 ms)
+OTHERS = 60                    # how much a caption about another song is worth having
 IDEAL = 235                    # frames between the starts of two captions
 GAP = 8                        # frames for one caption to clear before the next
 FRESH = 30                     # frames an event stays news
 MAX_SENTENCE = 80
+FPS = 60
 READING = 3                    # frames a viewer needs per character
 OPTIONS = 5
 NOUNS = {"songs": "song", "artists": "artist", "albums": "album"}
@@ -92,36 +98,50 @@ def held(frame, still, limit=LONGEST):
     return length
 
 
+def with_music(leaders):
+    """The song playing on each frame: the leader, minus runs too short for a cue."""
+    playing = []
+    for key, run in itertools.groupby(leaders):
+        length = len(list(run))
+        playing += [playing[-1] if playing and length < ABSORBED else key] * length
+    return playing
+
+
 def schedule(events, total):
-    """Choose events to caption: strong, lasting, and about four seconds apart."""
+    """Caption every new #1 on its frame, then fill its run with other songs."""
     best = {}
     for e in events:
-        if e["held"] < SHORTEST or not FIRST_SLOT <= e["frame"] <= total - SHORTEST:
+        shortest = LEAD_SHORTEST + GAP if e["lead"] else SHORTEST
+        if e["held"] < shortest or not FIRST_SLOT <= e["frame"] <= total - shortest:
             continue
-        value = e["score"] + 0.15 * min(e["held"], IDEAL) - 90
-        if e["frame"] not in best or value > best[e["frame"]][0]:
+        if not (e["lead"] or e["other"]):
+            continue
+        value = (0 if e["lead"] else OTHERS) + e["score"] + 0.15 * min(e["held"], IDEAL) - 90
+        if e["frame"] not in best or (e["lead"], value) > (best[e["frame"]][1]["lead"], best[e["frame"]][0]):
             best[e["frame"]] = (value, e)
     nodes = [best[f] for f in sorted(best)]
     paths = []
     for i, (value, e) in enumerate(nodes):
         # A long wait is allowed but costly, so quiet stretches still connect.
-        total_value, before = value - 0.6 * (e["frame"] - FIRST_SLOT), None
+        # Only the slots before the first new #1 can come first.
+        first = not any(other["lead"] for _, other in nodes[:i])
+        total_value, before = value - 0.6 * (e["frame"] - FIRST_SLOT) if first else float("-inf"), None
         for j in range(i - 1, -1, -1):
             other = nodes[j][1]
             gap = e["frame"] - other["frame"]
-            if gap > 800:
+            if other["lead"] and e["lead"] or gap >= min(other["held"], SHORTEST) + GAP:
+                silence = max(0, gap - GAP - min(other["held"], LONGEST))
+                candidate = (paths[j][0] + value - 0.25 * abs(gap - IDEAL) - 0.6 * silence
+                             - 40 * (other["key"] == e["key"]) - 15 * (other["kind"] == e["kind"]))
+                if candidate > total_value:
+                    total_value, before = candidate, j
+            if other["lead"]:   # a new #1 is never skipped
                 break
-            if gap < SHORTEST + GAP:
-                continue
-            silence = max(0, gap - GAP - min(other["held"], LONGEST))
-            candidate = (paths[j][0] + value - 0.25 * abs(gap - IDEAL) - 0.6 * silence
-                         - 40 * (other["key"] == e["key"]) - 15 * (other["kind"] == e["kind"]))
-            if candidate > total_value:
-                total_value, before = candidate, j
         paths.append((total_value, before))
     if not nodes:
         return []
-    i = max(range(len(nodes)), key=lambda k: paths[k][0] - 0.6 * (total - nodes[k][1]["frame"]))
+    last = max((k for k, (_, e) in enumerate(nodes) if e["lead"]), default=0)
+    i = max(range(last, len(nodes)), key=lambda k: paths[k][0] - 0.6 * (total - nodes[k][1]["frame"]))
     chosen = []
     while i is not None:
         chosen.append(nodes[i][1])
@@ -149,6 +169,7 @@ def scan(frames, version, plan=None):
     chart = [{r["song_id"]: (int(r["placement"]), r["playcount"]) for r in rows if r["playcount"] > 0}
              for _, rows in frames]
     artists = {r["song_id"]: r["artist"] for _, rows in frames for r in rows}
+    playing = with_music([rows[0]["song_id"] for _, rows in frames])
 
     def rank(key, frame):
         return chart[frame].get(key, (99, 0))[0] if frame < len(chart) else 99
@@ -215,8 +236,15 @@ def scan(frames, version, plan=None):
     def event(frame, kind, score, key, *facts, still=None):
         if still is None:
             still = lambda f: rank(key, f) <= ROWS  # noqa: E731
+        lead = kind in ("new_1", "return_1", "opening") and new_music(frame)
+        if lead:
+            still = lambda f: f < len(playing) and playing[f] == key  # noqa: E731
         events.append({"frame": frame, "kind": kind, "score": score, "key": key, "facts": list(facts),
-                       "held": held(frame, still)})
+                       "held": held(frame, still), "lead": lead,
+                       "other": key not in (playing[frame], frames[frame][1][0]["song_id"])})
+
+    def new_music(frame):
+        return frame == FIRST_SLOT or frame > 0 and playing[frame] != playing[frame - 1]
 
     def leads(key):
         return lambda f: rank(key, f) == 1
@@ -281,12 +309,15 @@ def scan(frames, version, plan=None):
                     if by_artist and entry.artist and mine > 1:
                         facts.append(f"{entry.artist}'s {ordinal(mine)} {noun} at #1 this year")
                     event(i, "new_1", 100, key, *facts, still=leads(key))
-                elif i - entry.last_led >= 5 * per_day:
+                else:
                     facts.append(f"back at #1 after {ago(i - entry.last_led)}")
                     event(i, "return_1", 96, key, *facts, still=leads(key))
             elif leader is None:
                 leaders.append(key)
             leader, run_start = key, i
+        if i == FIRST_SLOT and run_start < i:
+            # Captions start here, but this song has been playing for a while.
+            event(i, "opening", 100, key, *(["#1 since the chart began"] if not run_start else []))
         if entry.first_led is None:
             entry.first_led = i
         entry.led += 1
@@ -341,17 +372,20 @@ def scan(frames, version, plan=None):
 
         if i in lengths:
             recent = [e for e in events if i - e["frame"] <= FRESH and e["frame"] + e["held"] >= i + lengths[i]]
-            if held(i, leads(leader), lengths[i]) >= lengths[i]:
-                recent.append({"kind": "leader", "key": leader, "score": 0, "facts": []})
-            slots.append(slot(i, lengths[i], recent, entries, about, frames, by_artist))
+            slots.append(slot(i, lengths[i], recent, entries, about, frames, by_artist,
+                              playing[i] if new_music(i) else None, {playing[i], leader}))
     return slots if plan is not None else events
 
 
-def slot(now, length, events, entries, about, frames, by_artist):
-    """Turn what just happened into options, best first."""
+def slot(now, length, events, entries, about, frames, by_artist, lead, leading):
+    """Turn what just happened into options, best first.
+
+    With a lead, the song that just became #1, that song is the only option.
+    Without one, the songs in `leading` are left out: they had their caption."""
     latest = {(e["kind"], e["key"]): e for e in events}
     # These describe the whole chart, so they must not sit under one entry.
     whole = {e["kind"]: e["facts"][0] for e in events if e["kind"] in ("milestone", "busy", "quiet")}
+    latest = {k: e for k, e in latest.items() if (e["key"] == lead if lead else e["key"] not in leading)}
     best = {}
     for e in sorted(latest.values(), key=lambda e: -e["score"]):
         option = best.setdefault(e["key"], {"kind": e["kind"], "facts": []})
@@ -367,7 +401,7 @@ def slot(now, length, events, entries, about, frames, by_artist):
     if by_artist:
         context.append(f"{len({r['artist'] for r in rows})} different artists in the top {ROWS}")
     context += whole.values()
-    return {"frame": now, "length": length, "limit": min(MAX_SENTENCE, length // READING),
+    return {"frame": now, "length": length, "lead": bool(lead), "limit": min(MAX_SENTENCE, length // READING),
             "date": frames[now][0], "context": context, "options": options}
 
 
@@ -408,6 +442,10 @@ def problems_in(sentence, slot):
         return ["the sentence is empty"]
     if len(marked) != 1 or "*" in "".join(marked):
         found.append("put **double asterisks** around one song or artist name")
+    elif slot["lead"] and marked[0] not in slot["options"][0]["name"]:
+        found.append(f"the music just changed to {slot['options'][0]['name']}; put the ** around that name")
+    elif not any(marked[0] in n for n in names):
+        found.append(f"**{marked[0]}** is not one of this slot's options")
     if len(sentence) > slot["limit"]:
         found.append(f"it has {len(sentence)} characters; the limit is {slot['limit']}")
     used = [o for o in slot["options"]
@@ -462,6 +500,61 @@ def check(rows, slots):
     return problems
 
 
+def repeats(rows, slots):
+    """Find wording and songs that come back too often."""
+    problems, starts, features = [], defaultdict(list), defaultdict(list)
+    by_frame = {str(s["frame"]): s for s in slots}
+    took = []
+    for row in rows:
+        frame, sentence = row.get("frame"), (row.get("sentence") or "").strip()
+        plain = sentence.replace("**", "")
+        if re.search(r"\b(took|takes?|hits?|reach(es|ed)?) #1", plain, re.I):
+            took.append(frame)
+        starts[" ".join(re.sub(r"\*\*.+?\*\*", "_", sentence).lower().split()[:3])].append(frame)
+        marked = re.search(r"\*\*(.+?)\*\*", sentence)
+        if marked and frame in by_frame and not by_frame[frame]["lead"]:
+            features[marked[1]].append(frame)
+    if len(took) > max(1, len(rows) // 5):
+        problems.append(f"{len(took)} captions say took, hit or reached #1; the limit is {max(1, len(rows) // 5)}: "
+                        "frames " + ", ".join(took))
+    for start, used in starts.items():
+        if len(used) > 3:
+            problems.append(f"{len(used)} captions start with '{start}'; the limit is 3: frames " + ", ".join(used))
+    for name, used in features.items():
+        if len(used) > 3:
+            problems.append(f"**{name}** has {len(used)} captions outside the NEW #1 slots; the limit is 3: "
+                            "frames " + ", ".join(used))
+    return problems
+
+
+def check_music(slots, cues, total, version="songs"):
+    """Compare every NEW #1 slot with the cue playing on its frame, and the reverse."""
+    def plain(text):
+        return "".join(c for c in text.casefold() if c.isalnum())
+    problems, before = [], None
+    leads = {s["frame"]: s for s in slots if s["lead"]}
+    cues = [(round(float(c["start_time"]) * FPS), round(float(c["end_time"]) * FPS), c["song_id"])
+            for c in cues if float(c["duration"]) > 0]
+    for frame, s in leads.items():
+        cue = next((c for c in cues if c[0] <= frame < c[1]), None)
+        name = s["options"][0]["name"]
+        if not cue:
+            problems.append(f"frame {frame}: no music plays for the new #1, {name}")
+        elif cue[0] != frame and frame != FIRST_SLOT:
+            problems.append(f"frame {frame}: {name} becomes #1, but the music changes on frame {cue[0]}")
+        # Artist and album cues are named after a song, so only their timing can be compared.
+        elif version == "songs" and plain(cue[2]) != plain(name + s["options"][0]["artist"]):
+            problems.append(f"frame {frame}: the caption is about {name}, but the music is {cue[2]}")
+    for start, end, song in cues:
+        if version == "artists":    # the music also follows the artist's top song; only a new artist is a new #1
+            song = song.rsplit("+", 1)[-1]
+        if (FIRST_SLOT <= start < total - LEAD_SHORTEST - GAP and end - start >= LEAD_SHORTEST + GAP
+                and song != before and start not in leads):
+            problems.append(f"frame {start}: the music changes to {song}, but no NEW #1 slot starts there")
+        before = song
+    return problems
+
+
 def read(path):
     if not path.exists():
         raise SystemExit(f"Missing {path}")
@@ -469,15 +562,18 @@ def read(path):
         return list(csv.DictReader(file))
 
 
-def check_folder(data, version="songs"):
-    return check(read(data / "moments.csv"), find(load(data), version))
+def check_folder(data, version="songs", audio_dir=None):
+    frames, rows = load(data), read(data / "moments.csv")
+    slots = find(frames, version)
+    cues = read((audio_dir or data) / "timing_info.csv")
+    return check(rows, slots) + repeats(rows, slots) + check_music(slots, cues, len(frames), version)
 
 
 def write_options(slots):
     lines = [f"# {len(slots)} caption slots", ""]
     for s in slots:
         lines += [f"## Frame {s['frame']} length {s['length']} ({s['date']:%B} {s['date'].day}, "
-                  f"at most {s['limit']} characters)", "",
+                  f"at most {s['limit']} characters)" + (" - NEW #1" if s["lead"] else ""), "",
                   "Chart now: " + "; ".join(s["context"]), ""]
         for option in s["options"]:
             who = f"{option['name']} by {option['artist']}" if option["artist"] else option["name"]
@@ -501,7 +597,7 @@ def main():
         print(f"Wrote {len(slots)} caption slots to {path}")
         return 0
     problems = check_folder(args.data, args.version)
-    print("\n".join(problems) or "moments.csv passed")
+    print("\n".join(problems) or "moments.csv passed, and it matches the music")
     return bool(problems)
 
 

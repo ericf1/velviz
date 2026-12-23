@@ -100,6 +100,10 @@ void updateChart(Chart *c, Track *tracks, int count, int frame) {
     for (int i = 0; i < count; i++) {
         Track *track = &tracks[i];
         moveRow(&track->motion, track->placement, frame == 0);
+        // An artist has a middle line, the song, only at #1. Make room for it smoothly.
+        float spread = track->artist[0] || track->motion.rank == 1;
+        float step = frame && track->motion.opacity ? 1.0f / 12 : 1;
+        track->spread += fmaxf(-step, fminf(step, spread - track->spread));
         if (!track->motion.opacity) continue;
         int j = c->count++;
         while (j && priority(c->visible[j - 1]) < priority(track)) {
@@ -286,6 +290,26 @@ static Color readable(Color c) {
     return c;
 }
 
+void updateSong(Chart *c, int frame) {
+    for (int i = 0; i < c->songCount && c->songs[i].frame <= frame; i++) {
+        // The music skips a song shorter than 150 ms, so it gets no tag.
+        bool skipped = i + 1 < c->songCount && c->songs[i + 1].frame - c->songs[i].frame < 9;
+        c->song = skipped ? NULL : c->songs[i].name;
+        c->songAge = frame - c->songs[i].frame;
+    }
+}
+
+// The song that is playing, on a tag below the name of its artist.
+static void drawSong(const Chart *c, const Track *t, Font font, float x, float y, float limit) {
+    char line[300];
+    snprintf(line, sizeof line, "♪ %s", c->song);
+    float alpha = t->labelAlpha * smoothStep((c->songAge + 1) / 12.0f) * smoothStep(2 * t->spread - 1);
+    float w = fminf(width(font, line) + 16, limit - x - 10);
+    if (w < 40) return;
+    DrawRectangleRounded((Rectangle){x, y, w, 24}, 0.35f, 6, Fade(readable(t->baseColor), alpha));
+    fitted(font, line, x + 8, y + 1, x + w + 4, Fade(WHITE, alpha)); // fitted() keeps 10 pixels free
+}
+
 static Rectangle storyCard(const Story *story) {
     float w = story->width + 2 * STORY_PAD + 8;
     float h = story->count * STORY_PITCH + 2 * STORY_PAD - 12;
@@ -411,9 +435,11 @@ void drawChart(const Chart *c, Fonts f) {
         char plays[48];
         playText(t, plays, sizeof plays);
         float limit = labelLimit(c, y);
-        fitted(titleFont(t, x, limit, f), t->name, x, y - 2, limit, Fade(ink, t->labelAlpha));
-        fitted(f.artist, t->artist, x, y + 27, limit, Fade(muted, t->labelAlpha));
-        text(f.count, plays, x, y + 48, Fade(blue, t->labelAlpha));
+        float spread = smoothStep(t->spread);
+        fitted(titleFont(t, x, limit, f), t->name, x, y + 9 - 11 * spread, limit, Fade(ink, t->labelAlpha));
+        if (c->song && t->motion.rank == 1) drawSong(c, t, f.artist, x, y + 27, limit);
+        else fitted(f.artist, t->artist, x, y + 27, limit, Fade(muted, t->labelAlpha));
+        text(f.count, plays, x, y + 38 + 10 * spread, Fade(blue, t->labelAlpha));
     }
     EndScissorMode();
     if (c->moment) drawStory(&c->story, f.story, smoothStep(c->momentAlpha));
@@ -453,5 +479,11 @@ void drawAward(const Award *a, const Track *winner, Fonts f, int age, bool last)
         char memory[100];
         snprintf(memory, sizeof memory, "First reached #1 this year on %s %d", months[month], day);
         centered(f.song, memory, 973, Fade(muted, out * smoothStep((age - 165) / 36.0f)));
+    }
+    if (a->song[0]) {
+        char line[300];
+        snprintf(line, sizeof line, "♪ %s", a->song);
+        float x = fmaxf(LEFT, (WIDTH - width(f.song, line)) / 2);
+        fitted(f.song, line, x, 1020, RIGHT, Fade(readable(winner->baseColor), out * smoothStep((age - 62) / 30.0f)));
     }
 }
