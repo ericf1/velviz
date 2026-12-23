@@ -1,4 +1,5 @@
 // from this guy goated guy: https://github.com/tsoding/rendering-video-in-c-with-ffmpeg/blob/master/ffmpeg_windows.c
+#ifdef _WIN32
 #include <assert.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -79,10 +80,13 @@ FFMPEG *ffmpeg_start_rendering(size_t width, size_t height, size_t fps, const ch
         "-f rawvideo -pix_fmt rgba "
         "-s %zux%zu -r %zu "
         "-i - "
+        // Convert with the HD color matrix and say so, or players shift the colors.
+        "-vf scale=out_color_matrix=bt709:out_range=tv "
+        "-colorspace bt709 -color_primaries bt709 -color_trc bt709 "
         "-c:v h264_amf -quality balanced -usage transcoding "
-        "-rc vbr_peak -qmin 20 -qmax 28 -b:v 12M -maxrate 15M " // VBR for better quality/speed
+        "-rc vbr_peak -qmin 12 -qmax 28 -b:v 12M -maxrate 15M " // VBR for better quality/speed
         "-bf 3 -refs 2 " // More B-frames and reference frames
-        "-pix_fmt yuv420p -an %soutput.mp4",
+        "-pix_fmt yuv420p -an \"%soutput.mp4\"",
         width, height, fps, path
     );
 
@@ -192,3 +196,4 @@ void ffmpeg_end_rendering(FFMPEG *ffmpeg)
 
     CloseHandle(ffmpeg->hProcess);
 }
+#endif // _WIN32

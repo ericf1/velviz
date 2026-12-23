@@ -411,3 +411,17 @@ cache/
 *.mp3
 *.mp4
 data/
+
+# Rendered videos, their reports and stills
+/output/
+/* - frames/
+/* - report.md
+/.*.partial/
+
+# Listening stats, music and private notes, wherever they are saved
+*.csv
+*.wav
+*.m4a
+*.flac
+*.ogg
+/.audit/
